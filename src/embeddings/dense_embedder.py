@@ -13,8 +13,18 @@ import re
 
 from src.utils.logger import get_logger
 from config.settings import settings
+from src.indexing.provenance import RELEASE_MARKER_NAME
 
 logger = get_logger("dense_embedder")
+
+EMBEDDING_IDENTITY_KEY = "findoc_embedding_identity"
+CORPUS_HASH_KEY = "findoc_corpus_sha256"
+LEGACY_BACKEND_ENV = "SEC_LEGACY_DENSE_BACKEND"
+HASH_IDENTITY = "stable_hash:blake2b-v1:384"
+
+
+class DenseProvenanceError(RuntimeError):
+    pass
 
 
 class DenseEmbedder:
@@ -29,7 +39,10 @@ class DenseEmbedder:
         self,
         model_name: str = None,
         collection_name: str = None,
-        persist_dir: str = None
+        persist_dir: str = None,
+        *,
+        require_provenance: bool = False,
+        corpus_sha256: Optional[str] = None,
     ):
         self.model_name = model_name or settings.embedding_model_id
         self.collection_name = collection_name or settings.chroma_collection_name
@@ -38,7 +51,40 @@ class DenseEmbedder:
         self._model = None
         self._client = None
         self._collection = None
-        self.embedding_backend = "sentence_transformers"
+        self.embedding_backend = "not_used"
+        self.require_provenance = require_provenance
+        self.corpus_sha256 = corpus_sha256
+        self.legacy_backend = os.getenv(LEGACY_BACKEND_ENV, "").strip()
+
+    @property
+    def embedding_identity(self) -> str:
+        if self.model is None:
+            return HASH_IDENTITY
+        return f"sentence_transformers:{self.model_name}"
+
+    def check_provenance(self, *, writing: bool = False, expected_identity: str | None = None) -> str:
+        collection = self._open_collection(writing=writing)
+        if collection is None:
+            raise DenseProvenanceError("Dense collection does not exist.")
+        metadata = collection.metadata or {}
+        stored = metadata.get(EMBEDDING_IDENTITY_KEY)
+        if not stored:
+            if writing or self.require_provenance or expected_identity or not self.legacy_backend:
+                raise DenseProvenanceError(
+                    "Dense index embedding provenance is unknown. Rebuild it or, for ordinary reads only, "
+                    f"set {LEGACY_BACKEND_ENV} to its known backend ('stable_hash' or 'sentence_transformers:<model>')."
+                )
+            stored = HASH_IDENTITY if self.legacy_backend == "stable_hash" else self.legacy_backend
+        if self.corpus_sha256 and metadata.get(CORPUS_HASH_KEY) != self.corpus_sha256:
+            raise DenseProvenanceError("Dense index corpus fingerprint does not match chunks.parquet.")
+        if expected_identity and stored != expected_identity:
+            raise DenseProvenanceError(f"Expected index backend {expected_identity!r}, found {stored!r}.")
+        if stored == HASH_IDENTITY:
+            return HASH_IDENTITY
+        configured = f"sentence_transformers:{self.model_name}"
+        if stored != configured or self.model is None:
+            raise DenseProvenanceError(f"Dense index uses {stored!r}, which the configured model {self.model_name!r} cannot serve.")
+        return configured
 
     @property
     def model(self):
@@ -103,19 +149,32 @@ class DenseEmbedder:
 
     @property
     def collection(self):
-        """Get or create the ChromaDB collection."""
+        """Open an existing collection without creating it."""
+        return self._open_collection()
+
+    def _open_collection(self, *, writing: bool = False):
         if self._collection is None:
-            self._collection = self.client.get_or_create_collection(
-                name=self.collection_name,
-                metadata={"hnsw:space": "cosine"}
-            )
+            if not writing and self._client is None and not (Path(self.persist_dir) / "chroma.sqlite3").is_file():
+                return None
+            client = self.client
+            from chromadb.errors import NotFoundError
+
+            try:
+                self._collection = client.get_collection(self.collection_name)
+            except NotFoundError:
+                if not writing:
+                    return None
+                metadata = {"hnsw:space": "cosine", EMBEDDING_IDENTITY_KEY: self.embedding_identity}
+                if self.corpus_sha256:
+                    metadata[CORPUS_HASH_KEY] = self.corpus_sha256
+                self._collection = client.get_or_create_collection(name=self.collection_name, metadata=metadata)
             logger.info(
                 f"Collection '{self.collection_name}' has "
                 f"{self._collection.count()} documents"
             )
         return self._collection
 
-    def embed_texts(self, texts: List[str]) -> List[List[float]]:
+    def embed_texts(self, texts: List[str], *, identity: str | None = None) -> List[List[float]]:
         """
         Generate embeddings for a list of texts.
         
@@ -129,8 +188,9 @@ class DenseEmbedder:
             return []
         
         start = time.time()
-        model = self.model
+        model = None if identity == HASH_IDENTITY else self.model
         if model is None:
+            self.embedding_backend = "stable_hash"
             embeddings = [self._stable_hash_embed(text) for text in texts]
             elapsed = time.time() - start
             logger.info(
@@ -139,6 +199,7 @@ class DenseEmbedder:
                 elapsed,
             )
             return embeddings
+        self.embedding_backend = "sentence_transformers"
         embeddings = model.encode(
             texts,
             show_progress_bar=len(texts) > 10,
@@ -168,6 +229,9 @@ class DenseEmbedder:
         if not documents:
             return 0
 
+        if (Path(self.persist_dir) / RELEASE_MARKER_NAME).exists():
+            raise RuntimeError("Completed release index is immutable; build into a fresh directory.")
+        identity = self.check_provenance(writing=True)
         total_added = 0
         
         for i in range(0, len(documents), batch_size):
@@ -188,7 +252,7 @@ class DenseEmbedder:
                 metadatas.append(meta)
 
             # Generate embeddings
-            embeddings = self.embed_texts(texts)
+            embeddings = self.embed_texts(texts, identity=identity)
             if not embeddings or len(embeddings) != len(texts):
                 raise RuntimeError(
                     f"Embedding generation failed for batch starting at {i}; "
@@ -229,15 +293,20 @@ class DenseEmbedder:
             List of matching documents with scores
         """
         top_k = top_k or settings.dense_top_k
+        collection = self.collection
+        count = collection.count() if collection is not None else 0
+        if not count:
+            return []
+        identity = self.check_provenance()
         
-        embeddings = self.embed_texts([query])
+        embeddings = self.embed_texts([query], identity=identity)
         if not embeddings:
             return []
         query_embedding = embeddings[0]
         
         kwargs = {
             "query_embeddings": [query_embedding],
-            "n_results": min(top_k, self.collection.count()),
+            "n_results": min(top_k, count),
             "include": ["documents", "metadatas", "distances"]
         }
         
@@ -246,7 +315,7 @@ class DenseEmbedder:
         if where_document:
             kwargs["where_document"] = where_document
 
-        results = self.collection.query(**kwargs)
+        results = collection.query(**kwargs)
 
         documents = []
         if results and results["ids"] and results["ids"][0]:
@@ -265,7 +334,8 @@ class DenseEmbedder:
 
     def get_collection_stats(self) -> Dict[str, Any]:
         """Get statistics about the vector store."""
-        count = self.collection.count()
+        collection = self.collection
+        count = collection.count() if collection is not None else 0
         return {
             "total_documents": count,
             "collection_name": self.collection_name,
@@ -286,7 +356,8 @@ class DenseEmbedder:
     def collection_exists(self) -> bool:
         """Check if the collection has documents."""
         try:
-            return self.collection.count() > 0
+            collection = self.collection
+            return collection is not None and collection.count() > 0
         except Exception:
             return False
 

@@ -194,7 +194,7 @@ class SparseEmbedder:
         Returns:
             List of matching documents with BM25 scores
         """
-        if self.bm25 is None and not self.load_index():
+        if not self.ensure_loaded():
             logger.warning("BM25 index not built. Call build_index() first.")
             return []
 
@@ -206,14 +206,18 @@ class SparseEmbedder:
         if not tokenized_query:
             return []
 
-        # Get BM25 scores
+        # Rank only eligible documents; out-of-scope results must not consume the candidate budget.
+        eligible = np.fromiter(
+            (i for i, doc in enumerate(self.documents) if self._metadata_matches(doc, filters)),
+            dtype=np.intp,
+        ) if filters else np.arange(len(self.documents))
+        if not eligible.size:
+            return []
         scores = self.bm25.get_scores(tokenized_query)
-        
-        # Get top-K indices
-        top_indices = np.argsort(scores)[::-1][: max(top_k * 5, top_k)]
+        ranked = eligible[np.argsort(scores[eligible], kind="stable")[::-1]]
         
         results = []
-        for idx in top_indices:
+        for idx in ranked:
             lexical_score = self._lexical_overlap_score(
                 tokenized_query,
                 self.tokenized_corpus[idx] if idx < len(self.tokenized_corpus) else []
@@ -221,8 +225,6 @@ class SparseEmbedder:
             final_score = float(scores[idx]) if scores[idx] > 0 else lexical_score
             if final_score > 0:
                 doc = self.documents[idx].copy()
-                if not self._metadata_matches(doc, filters):
-                    continue
                 metadata = {
                     k: v for k, v in doc.items()
                     if k not in ("content", "doc_id")
@@ -337,9 +339,10 @@ class SparseEmbedder:
                     ]
                 self.bm25 = BM25Okapi(self.tokenized_corpus)
             
-            logger.info(
-                f"BM25 index loaded: {len(self.documents)} documents"
-            )
+            if (self.bm25 is None or not self.documents or len(self.documents) != len(self.tokenized_corpus)
+                    or data.get("document_count", len(self.documents)) != len(self.documents)):
+                raise ValueError("BM25 index is empty or its persisted document/token counts do not match.")
+            logger.info(f"BM25 index loaded: {len(self.documents)} documents")
             return True
         except Exception as e:
             logger.error(f"Failed to load BM25 index: {e}")
@@ -351,6 +354,10 @@ class SparseEmbedder:
     def index_exists(self) -> bool:
         """Check if a persisted BM25 index exists."""
         return Path(self.persist_path).exists()
+
+    def ensure_loaded(self) -> bool:
+        """Return readiness, not just whether a manifest file exists."""
+        return self.bm25 is not None or self.load_index()
 
     def get_stats(self) -> Dict[str, Any]:
         """Get index statistics."""

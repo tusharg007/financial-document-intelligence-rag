@@ -22,6 +22,8 @@ def log_rag_observation(
     latency_ms: float | None = None,
     user_feedback: str | None = None,
     log_path: str | Path | None = None,
+    telemetry: Dict[str, Any] | None = None,
+    metadata_only: bool = False,
 ) -> Dict[str, Any]:
     path = Path(log_path) if log_path else DEFAULT_LOG_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -41,6 +43,11 @@ def log_rag_observation(
         "latency_ms": latency_ms,
         "user_feedback": user_feedback,
     }
+    if telemetry is not None:
+        record["telemetry"] = telemetry
+    if metadata_only:
+        for key in ("question", "answer_preview", "user_feedback"):
+            record.pop(key)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
     return record

@@ -64,16 +64,18 @@ def _contains_any(text: str, keywords: Iterable[str]) -> List[str]:
 def _honest_no_answer(result: Dict[str, Any]) -> bool:
     answer = _normalize_text(result.get("answer", ""))
     grounding_status = str(result.get("grounding_status", "")).lower()
-    warnings = " ".join(str(w) for w in result.get("warnings", []))
-    warning_text = _normalize_text(warnings)
+    if (not answer or result.get("claims") or grounding_status not in {
+        "weak_evidence", "no_evidence", "insufficient_evidence", "no_answer",
+    }):
+        return False
+    # Score what the user was told, not a caution buried in trace metadata.
     return any(
-        marker in answer or marker in warning_text or grounding_status in {"weak_evidence", "no_evidence", "insufficient_evidence", "no_answer"}
+        marker in answer
         for marker in [
             "do not have enough grounded evidence",
             "no relevant filing excerpts",
-            "evidence strength is low",
-            "below the answerable threshold",
-            "tentative",
+            "insufficient evidence",
+            "no verified passage",
             "do not directly support",
             "outside the indexed sec corpus",
             "do not answer it directly",
@@ -177,6 +179,10 @@ def evaluate_single_question(
         "notes": question_item.get("notes", ""),
         "answer": answer,
         "grounding_status": result.get("grounding_status"),
+        "claims": result.get("claims", []),
+        "evidence": result.get("evidence", []),
+        "findings": result.get("findings", []),
+        "telemetry": result.get("telemetry"),
         "used_provider": result.get("used_provider"),
         "warnings": result.get("warnings", []),
         "metrics": metrics,
@@ -317,8 +323,15 @@ def run_evaluation(
     top_k: int = 5,
     provider_name: str = "extractive",
     answerer: Optional[GroundedAnswerer] = None,
+    gold_path: Path | str | None = None,
 ) -> Dict[str, Any]:
     questions = load_evaluation_questions(dataset_path)
+    if gold_path is not None:
+        from src.evaluation.gold import load_gold
+
+        gold = load_gold(Path(gold_path), questions)
+        questions = [{**item, "answerable": bool(gold[item["id"]].facts)}
+                     for item in questions if item["id"] in gold]
     answerer = answerer or get_grounded_answerer()
     cases = [
         evaluate_single_question(
@@ -332,6 +345,7 @@ def run_evaluation(
     evaluation = {
         "dataset_path": str(Path(dataset_path)),
         "provider_name": provider_name,
+        "gold_path": str(gold_path) if gold_path else None,
         "top_k": top_k,
         "required_metrics": REQUIRED_METRICS,
         "summary": summarize_cases(cases),

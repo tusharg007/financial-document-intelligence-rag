@@ -1,6 +1,7 @@
 """Verify the SEC evaluation harness and generated reports."""
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -19,11 +20,20 @@ from src.evaluation.evaluator import (
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--results", type=Path, default=DEFAULT_RESULTS_PATH)
+    parser.add_argument("--summary", type=Path, default=DEFAULT_SUMMARY_PATH)
+    parser.add_argument("--comparison", type=Path)
+    parser.add_argument("--gold", type=Path, help="Use reviewed corpus-relative answerability labels.")
+    args = parser.parse_args()
     failures: list[str] = []
     dataset_path = DEFAULT_EVAL_PATH
-    results_path = DEFAULT_RESULTS_PATH
-    summary_path = DEFAULT_SUMMARY_PATH
-    comparison_path = DEFAULT_COMPARISON_PATH
+    results_path = args.results
+    summary_path = args.summary
+    comparison_path = args.comparison or (
+        DEFAULT_COMPARISON_PATH if results_path == DEFAULT_RESULTS_PATH
+        else results_path.with_name(f"{results_path.stem}_comparison.md")
+    )
 
     if not dataset_path.exists():
         failures.append(f"Evaluation dataset is missing: {dataset_path}")
@@ -38,8 +48,10 @@ def main() -> None:
         dataset_path=dataset_path,
         results_path=results_path,
         summary_path=summary_path,
+        comparison_path=comparison_path,
         top_k=5,
         provider_name="extractive",
+        gold_path=args.gold,
     )
 
     if not results_path.exists():

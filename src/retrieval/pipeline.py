@@ -51,6 +51,7 @@ class RetrievalPipeline:
         self.alpha = alpha if alpha is not None else settings.hybrid_alpha
         self.rrf_k = rrf_k
         self.use_reranker = use_reranker
+        self.require_both_backends = False
 
     @staticmethod
     def _to_chroma_where(filters: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -219,6 +220,10 @@ class RetrievalPipeline:
             logger.warning("Sparse retrieval unavailable: %s", exc)
             return False
 
+    def require_sparse_index(self) -> None:
+        if not self.sparse.ensure_loaded():
+            raise RuntimeError(f"Required BM25 index could not be loaded from {self.sparse.persist_path}.")
+
     def _dense_search(
         self,
         query: str,
@@ -227,12 +232,16 @@ class RetrievalPipeline:
         available: bool,
     ) -> List[Dict[str, Any]]:
         if not available:
+            if self.require_both_backends:
+                raise RuntimeError("Required dense index is unavailable.")
             logger.warning("Dense index is missing; falling back away from Chroma retrieval.")
             return []
         where = self._to_chroma_where(filters)
         try:
             return self.dense.search(query, top_k=top_k, where=where)
         except Exception as exc:
+            if self.require_both_backends:
+                raise
             logger.warning("Dense retrieval failed for query '%s': %s", query, exc)
             return []
 
@@ -244,11 +253,15 @@ class RetrievalPipeline:
         available: bool,
     ) -> List[Dict[str, Any]]:
         if not available:
+            if self.require_both_backends:
+                raise RuntimeError("Required BM25 index is unavailable.")
             logger.warning("BM25 index is missing; falling back away from sparse retrieval.")
             return []
         try:
             return self.sparse.search(query, top_k=top_k, filters=filters)
         except Exception as exc:
+            if self.require_both_backends:
+                raise
             logger.warning("Sparse retrieval failed for query '%s': %s", query, exc)
             return []
 
@@ -266,7 +279,11 @@ class RetrievalPipeline:
         start = time.time()
         candidate_k = max(top_k * 3, top_k)
         dense_available = self._dense_available()
-        sparse_available = self._sparse_available()
+        if self.require_both_backends:
+            self.require_sparse_index()
+            sparse_available = True
+        else:
+            sparse_available = self._sparse_available()
         dense_results = self._dense_search(query, candidate_k, filters, dense_available)
         sparse_results = self._sparse_search(query, candidate_k, filters, sparse_available)
 

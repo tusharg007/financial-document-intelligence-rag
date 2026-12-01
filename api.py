@@ -41,9 +41,16 @@ class QueryResponse(BaseModel):
     confidence: Dict[str, Any]
     refusal: bool
     retrieved_contexts: List[Dict[str, Any]]
+    additional_cited_contexts: List[Dict[str, Any]] = Field(default_factory=list)
     trace: Optional[List[Dict[str, Any]]] = None
     latency: float
     provider_used: str
+    schema_version: Optional[str] = None
+    grounding_status: Optional[str] = None
+    claims: List[Dict[str, Any]] = Field(default_factory=list)
+    evidence: List[Dict[str, Any]] = Field(default_factory=list)
+    findings: List[Dict[str, Any]] = Field(default_factory=list)
+    telemetry: Optional[Dict[str, Any]] = None
 
 
 class IngestSecRequest(BaseModel):
@@ -170,9 +177,16 @@ def query(request: QueryRequest) -> QueryResponse:
             confidence=result.get("confidence", {}),
             refusal=bool(result.get("refusal", False)),
             retrieved_contexts=contexts,
+            additional_cited_contexts=result.get("additional_cited_contexts", []),
             trace=result.get("trace") if request.debug else None,
             latency=result.get("latency", round(time.time() - started, 4)),
             provider_used=result.get("provider_used", request.llm_provider or "extractive"),
+            schema_version=result.get("schema_version"),
+            grounding_status=result.get("grounding_status"),
+            claims=result.get("claims", []),
+            evidence=result.get("evidence", []),
+            findings=result.get("findings", []),
+            telemetry=result.get("telemetry") if request.debug else None,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc

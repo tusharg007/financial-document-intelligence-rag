@@ -8,7 +8,7 @@ import time
 from typing import List, Dict, Any, Optional
 from collections import defaultdict
 
-from src.embeddings.dense_embedder import DenseEmbedder, get_dense_embedder
+from src.embeddings.dense_embedder import DenseEmbedder, DenseProvenanceError, get_dense_embedder
 from src.embeddings.sparse_embedder import SparseEmbedder, get_sparse_embedder
 from src.utils.logger import get_logger
 from config.settings import settings
@@ -139,7 +139,11 @@ class HybridRetriever:
         dense_where = where or self._to_chroma_where(filters)
 
         # Run both retrievers
-        dense_results = self.dense.search(query, top_k=top_k, where=dense_where)
+        try:
+            dense_results = self.dense.search(query, top_k=top_k, where=dense_where)
+        except DenseProvenanceError as exc:
+            logger.warning("Dense retrieval skipped; using BM25 only: %s", exc)
+            dense_results = []
         sparse_results = self.sparse.search(query, top_k=top_k, filters=filters)
         
         # Merge with RRF

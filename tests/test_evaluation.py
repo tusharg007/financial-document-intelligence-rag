@@ -174,6 +174,19 @@ def test_no_answer_handling_metric():
     assert case["metrics"]["source_url_coverage"] == 0.0
 
 
+def test_grounded_claim_or_caution_alone_is_not_an_abstention():
+    from src.evaluation.evaluator import _honest_no_answer
+
+    result = _grounded_response()
+    result["warnings"] = ["Evidence strength is low; findings are tentative."]
+    assert not _honest_no_answer(result)
+    result["grounding_status"] = "weak_evidence"
+    assert not _honest_no_answer(result)
+    result = _no_answer_response()
+    result["claims"] = [{"claim_id": "C1"}]
+    assert not _honest_no_answer(result)
+
+
 def test_no_answer_handling_metric_with_citations_and_insufficient_status():
     from src.evaluation.evaluator import evaluate_single_question
 

@@ -19,6 +19,29 @@ class GroqProvider(BaseLLM):
     def health_check(self) -> Dict[str, object]:
         return {"provider": self.name, "ok": bool(self.api_key), "model": self.model, "message": "GROQ_API_KEY configured" if self.api_key else "GROQ_API_KEY missing"}
 
+    def generate_bounded(self, messages, *, max_tokens: int, timeout: float, json_object: bool = False):
+        if not self.api_key:
+            raise RuntimeError("GROQ_API_KEY is not configured.")
+        import requests
+
+        payload = {"model": self.model, "messages": messages, "temperature": 0.1, "max_tokens": max_tokens}
+        if json_object:
+            payload["response_format"] = {"type": "json_object"}
+        try:
+            response = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions", json=payload,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=min(self.timeout, timeout),
+            )
+            response.raise_for_status()
+            data = response.json()
+            return {
+                "text": data["choices"][0]["message"]["content"], "provider": self.name,
+                "model": data.get("model", self.model), "usage": data.get("usage"),
+            }
+        except (requests.RequestException, ValueError, KeyError, IndexError) as exc:
+            raise RuntimeError("Groq structured generation failed.") from exc
+
     def generate(self, messages: List[Dict[str, str]], temperature: float = 0.2, max_tokens: int = 512) -> Dict[str, object]:
         if not self.api_key:
             raise RuntimeError("GROQ_API_KEY is not configured.")

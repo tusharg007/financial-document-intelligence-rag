@@ -5,6 +5,10 @@ import re
 import time
 from typing import Any, Dict, List, Optional, TypedDict
 
+from src.answering.evidence import resolve_query_scopes, verified_answers_enabled
+from src.answering.grounded_answer import GroundedAnswerer
+from src.answering.verified import verified_answer
+
 try:
     from langgraph.graph import END, StateGraph
 except Exception:  # pragma: no cover - tests can still inspect graceful fallback.
@@ -40,6 +44,7 @@ class FinancialRAGState(TypedDict, total=False):
     trace: List[Dict[str, Any]]
     provider_used: str
     latency: float
+    verified_result: Dict[str, Any]
 
 
 def _trace(state: FinancialRAGState, node: str, **data: Any) -> None:
@@ -53,6 +58,25 @@ class LangGraphRAG:
         self.retriever = get_retrieval_pipeline()
         self.reranker = get_reranker()
         self.graph = self._build_graph()
+        self.verified_graph = self._build_verified_graph()
+
+    def _build_verified_graph(self):
+        if StateGraph is None:
+            return None
+        graph = StateGraph(FinancialRAGState)
+        graph.add_node("classify_query", self.classify_query)
+        graph.add_node("answer_with_evidence", self._answer_with_evidence)
+        graph.set_entry_point("classify_query")
+        graph.add_edge("classify_query", "answer_with_evidence")
+        graph.add_edge("answer_with_evidence", END)
+        return graph.compile()
+
+    def _answer_with_evidence(self, state: FinancialRAGState):
+        state["verified_result"] = self._run_verified(
+            state["question"], state["top_k"], state["use_reranking"], state["use_multi_query"],
+            state["filters"], state.get("llm_provider"), state["debug"],
+        )
+        return state
 
     def _build_graph(self):
         if StateGraph is None:
@@ -245,6 +269,13 @@ class LangGraphRAG:
         llm_provider: Optional[str] = None,
         debug: bool = False,
     ) -> Dict[str, Any]:
+        if verified_answers_enabled():
+            state = FinancialRAGState(
+                question=question, top_k=top_k, use_reranking=use_reranking, use_multi_query=use_multi_query,
+                filters=filters or {}, llm_provider=llm_provider or "extractive", debug=debug,
+            )
+            runner = self.verified_graph.invoke if self.verified_graph is not None else self._answer_with_evidence
+            return runner(state)["verified_result"]
         start = time.time()
         state: FinancialRAGState = {
             "question": question,
@@ -266,6 +297,31 @@ class LangGraphRAG:
         result["retrieved_contexts"] = result.get("graded_documents", [])
         if not debug:
             result.pop("trace", None)
+        return result
+
+    def _run_verified(self, question, top_k, use_reranking, use_multi_query, filters, llm_provider, debug):
+        scopes, warning = resolve_query_scopes(question, filters)
+        if route_query(question) == "out_of_scope" and not any(scopes) and not warning:
+            result = self.refusal({"question": question, "trace": []})
+            return {
+                **result, "provider_used": "none", "latency": 0.0, "retrieved_contexts": [],
+                "grounding_status": "no_evidence", "claims": [], "evidence": [],
+                "findings": [{"code": "out_of_scope", "claim_id": "", "detail": ""}],
+                "schema_version": "sec-evidence-v1",
+            }
+        result = verified_answer(
+            GroundedAnswerer(retriever=self.retriever), question, top_k=top_k, filters=filters,
+            provider_name=llm_provider or "extractive", reranking=use_reranking, multi_query=use_multi_query,
+        )
+        result.update(
+            refusal=not bool(result["claims"]), provider_used=result["used_provider"],
+            latency=result["latency_ms"] / 1000, retrieved_contexts=result["retrieval_results"],
+        )
+        if debug:
+            result["trace"] = [
+                {"node": stage, "latency_ms": latency}
+                for stage, latency in result["telemetry"]["stage_ms"].items()
+            ]
         return result
 
 

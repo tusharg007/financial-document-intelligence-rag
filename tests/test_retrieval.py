@@ -30,6 +30,24 @@ def test_sparse_metadata_filters(tmp_path):
     assert [r["doc_id"] for r in results] == ["b"]
 
 
+def test_sparse_filters_before_candidate_cutoff(tmp_path):
+    from src.embeddings.sparse_embedder import SparseEmbedder
+
+    docs = [{"doc_id": f"msft-{i}", "ticker": "MSFT", "fiscal_year": 2023,
+             "content": "revenue " * 12} for i in range(12)]
+    docs += [{"doc_id": "apple-2024", "ticker": "AAPL", "fiscal_year": 2024, "content": "revenue " * 12},
+             {"doc_id": "apple-2023", "ticker": "AAPL", "fiscal_year": 2023,
+              "content": "revenue grew following product shipments"}]
+    docs += [{"doc_id": f"noise-{i}", "ticker": "TSLA", "content": "manufacturing"} for i in range(20)]
+    path = str(tmp_path / "index.pkl")
+    SparseEmbedder(persist_path=path).build_index(docs)
+    sparse = SparseEmbedder(persist_path=path)
+    assert "apple-2023" not in {row["doc_id"] for row in sparse.search("revenue", top_k=5)}
+    results = sparse.search("revenue", top_k=1, filters={"ticker": "AAPL", "fiscal_year": 2023})
+    assert [row["doc_id"] for row in results] == ["apple-2023"]
+    assert results[0]["bm25_score"] > 0
+
+
 def test_reranker_fallback_changes_order():
     from src.retrieval.reranker import CrossEncoderReranker
 

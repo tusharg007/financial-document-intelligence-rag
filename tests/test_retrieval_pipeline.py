@@ -139,6 +139,27 @@ def test_pipeline_fails_clearly_if_both_backends_missing():
         pipeline.retrieve("Any query", top_k=3)
 
 
+def test_strict_pipeline_rejects_unreadable_bm25_but_accepts_a_valid_empty_search(tmp_path):
+    from src.embeddings.sparse_embedder import SparseEmbedder
+    from src.retrieval.pipeline import RetrievalPipeline
+
+    path = tmp_path / "bm25_index.pkl"
+    path.touch()
+    sparse = SparseEmbedder(persist_path=str(path))
+    dense = FakeDense(results=[{"doc_id": "dense-only", "content": "Revenue grew", "score": 0.8}])
+    pipeline = RetrievalPipeline(dense_embedder=dense, sparse_embedder=sparse, use_reranker=False)
+    pipeline.require_both_backends = True
+
+    assert sparse.index_exists()
+    with pytest.raises(RuntimeError, match="Required BM25 index could not be loaded"):
+        pipeline.retrieve("revenue")
+    assert not dense.calls
+
+    SparseEmbedder(persist_path=str(path)).build_index([{"doc_id": "s1", "content": "manufacturing"}])
+    assert [row["doc_id"] for row in pipeline.retrieve("revenue")] == ["dense-only"]
+    assert sparse.bm25 is not None
+
+
 def test_quality_metadata_downranks_toc_and_boilerplate():
     from src.retrieval.pipeline import RetrievalPipeline
 

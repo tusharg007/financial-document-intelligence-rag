@@ -2,7 +2,7 @@
 
 > Local-first SEC filing RAG with grounded answers, real source URLs, deterministic evaluation, and developer-facing observability.
 
-[![Python](https://img.shields.io/badge/Python-3.11-blue.svg)](#local-quickstart) [![Streamlit Demo](https://img.shields.io/badge/Streamlit-Live%20Demo-red.svg)](https://financial-document-intelligence-rag-heq3wynx8iusxe5caw32fr.streamlit.app/) [![Tests](https://img.shields.io/badge/Pytest-79%20passed-brightgreen.svg)](#testing)
+[![Python](https://img.shields.io/badge/Python-3.11-blue.svg)](#local-quickstart) [![Streamlit Demo](https://img.shields.io/badge/Streamlit-Live%20Demo-red.svg)](https://financial-document-intelligence-rag-heq3wynx8iusxe5caw32fr.streamlit.app/)
 
 **Live demo:**  
 [https://financial-document-intelligence-rag-heq3wynx8iusxe5caw32fr.streamlit.app/](https://financial-document-intelligence-rag-heq3wynx8iusxe5caw32fr.streamlit.app/)
@@ -15,8 +15,9 @@ The repository is designed to be rebuilt locally. Generated SEC artifacts and in
 
 - [What This Demonstrates](#what-this-demonstrates)
 - [Live Demo vs Full Local Run](#live-demo-vs-full-local-run)
-- [Verified Metrics](#verified-metrics)
+- [Evaluation Snapshots](#evaluation-snapshots)
 - [Architecture](#architecture)
+- [Verified SEC Answers](#verified-sec-answers)
 - [Developer Evaluation Kit](#developer-evaluation-kit)
 - [RAG Observability](#rag-observability)
 - [Cookbooks](#cookbooks)
@@ -62,9 +63,9 @@ This is **intentional engineering hygiene, not a missing feature**. The full RAG
 | Index rebuilding | Not intended for hosted demo | Supported |
 | Optional LoRA experiment | UI-visible but not required | Optional, not required |
 
-## Verified Metrics
+## Evaluation Snapshots
 
-These figures come from the locally verified pipeline and generated evaluation artifacts, not from the lightweight hosted app runtime.
+The legacy local evaluation snapshot below is retained for reference. It is not a score for the hosted demo or the opt-in verified workflow.
 
 | Metric | Value |
 | --- | ---: |
@@ -76,7 +77,8 @@ These figures come from the locally verified pipeline and generated evaluation a
 | No-answer handling (`no_answer_handling`) | `1.000` |
 | Weak evidence rate (`weak_evidence_rate`) | `0.2222` |
 | Keyword hit rate (`keyword_hit_rate`) | `0.500` |
-| Latest tests | `79 passed` |
+
+The verified workflow was checked separately against a local snapshot with **5 companies, 40 filings, and 20,397 chunks**. Its 18 development questions include two required abstentions, both of which passed. In the latest offline replay, the verifier passed using BM25 because the local dense index had no recorded embedding identity. Source URL coverage was **16/18 (0.889)**, with the two abstentions included in the denominator. This is not a production hybrid benchmark.
 
 ## Architecture
 
@@ -90,7 +92,18 @@ SEC EDGAR filings
   -> evaluation + observability
 ```
 
-The underlying local pipeline also includes ingestion, manifest generation, index verification, retrieval smoke tests, and grounded-answer verification. For a fuller walkthrough, see [docs/architecture.md](/F:/financial-document-intelligence-rag-master/financial-document-intelligence-rag-master/docs/architecture.md).
+The underlying local pipeline also includes ingestion, manifest generation, index verification, retrieval smoke tests, and grounded-answer verification. See the [architecture guide](docs/architecture.md) for the full pipeline.
+
+## Verified SEC Answers
+
+The opt-in workflow verifies each published extract against its original filing text, SEC accession URL, and requested issuer and period. It can verify supported annual revenue calculations from two cited values. If the filing scope is ambiguous or a comparison side is not indexed, it abstains rather than presenting a one-sided answer. The extractive path requires no API key.
+
+```powershell
+$env:SEC_VERIFIED_ANSWERS = "1"
+python scripts/query_answer.py "What are Apple's main risk factors?" --ticker AAPL --section "Risk Factors"
+```
+
+Set the flag before starting the CLI, Streamlit, or FastAPI. See the [verified workflow](docs/verified_sec_workflow.md) for local checks and multi-model evaluation, and the [release runbook](docs/release_validation.md) for index provenance, calibration, cost, and latency gates. Live multi-model judging, independent calibration, blind evaluation, and production-model benchmarking are still pending.
 
 ## Developer Evaluation Kit
 
@@ -182,13 +195,13 @@ The repository includes short developer-facing guides for common RAG debugging a
 
 | Cookbook | Focus |
 | --- | --- |
-| [01_evaluate_rag_pipeline.md](/F:/financial-document-intelligence-rag-master/financial-document-intelligence-rag-master/cookbooks/01_evaluate_rag_pipeline.md) | Evaluate a RAG pipeline with deterministic local metrics |
-| [02_debug_low_retrieval_quality.md](/F:/financial-document-intelligence-rag-master/financial-document-intelligence-rag-master/cookbooks/02_debug_low_retrieval_quality.md) | Debug low retrieval quality and weak evidence |
-| [03_add_guardrails_to_rag_answers.md](/F:/financial-document-intelligence-rag-master/financial-document-intelligence-rag-master/cookbooks/03_add_guardrails_to_rag_answers.md) | Add simple guardrails to grounded answers |
-| [04_prompt_optimization_examples.md](/F:/financial-document-intelligence-rag-master/financial-document-intelligence-rag-master/cookbooks/04_prompt_optimization_examples.md) | Compare prompt-shaping patterns for grounded answering |
-| [05_observe_rag_queries.md](/F:/financial-document-intelligence-rag-master/financial-document-intelligence-rag-master/cookbooks/05_observe_rag_queries.md) | Observe RAG queries with JSONL logging |
+| [01_evaluate_rag_pipeline.md](cookbooks/01_evaluate_rag_pipeline.md) | Evaluate a RAG pipeline with deterministic local metrics |
+| [02_debug_low_retrieval_quality.md](cookbooks/02_debug_low_retrieval_quality.md) | Debug low retrieval quality and weak evidence |
+| [03_add_guardrails_to_rag_answers.md](cookbooks/03_add_guardrails_to_rag_answers.md) | Add simple guardrails to grounded answers |
+| [04_prompt_optimization_examples.md](cookbooks/04_prompt_optimization_examples.md) | Compare prompt-shaping patterns for grounded answering |
+| [05_observe_rag_queries.md](cookbooks/05_observe_rag_queries.md) | Observe RAG queries with JSONL logging |
 
-Example assets for the evaluation kit live under [examples/rag_eval_cookbook](/F:/financial-document-intelligence-rag-master/financial-document-intelligence-rag-master/examples/rag_eval_cookbook), including sample input/output JSON, an example script, and a quickstart notebook.
+The [evaluation kit examples](examples/rag_eval_cookbook) include sample input/output JSON, an example script, and a quickstart notebook.
 
 ## Local Quickstart
 
@@ -227,7 +240,7 @@ python scripts/verify_evaluation.py
 ### Streamlit locally
 
 ```powershell
-streamlit run app.py
+python -m streamlit run app.py --server.port 8502
 ```
 
 ### Evaluation kit CLI
@@ -238,7 +251,7 @@ python -m rag_eval_kit.cli `
   --output reports/rag_eval_kit_sample_output.json
 ```
 
-If you want the fuller command-by-command path, see [docs/quickstart.md](/F:/financial-document-intelligence-rag-master/financial-document-intelligence-rag-master/docs/quickstart.md).
+See the [quickstart guide](docs/quickstart.md) for the full command sequence.
 
 ## Repository Layout
 
@@ -267,7 +280,7 @@ tests/                      Unit and integration tests
 - LoRA is optional and not trained by default.
 - Deterministic evaluation heuristics are useful for debugging, but they are not a perfect judge of answer quality.
 
-For more detail, see [docs/known_limitations.md](/F:/financial-document-intelligence-rag-master/financial-document-intelligence-rag-master/docs/known_limitations.md).
+See [known limitations](docs/known_limitations.md) for more detail.
 
 ## Testing
 

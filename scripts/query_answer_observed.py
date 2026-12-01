@@ -32,6 +32,7 @@ def main() -> None:
     parser.add_argument("--section")
     parser.add_argument("--provider", default="extractive")
     parser.add_argument("--expected-keyword", action="append", dest="expected_keywords")
+    parser.add_argument("--metadata-only", action="store_true", help="Omit raw question and answer text from logs.")
     args = parser.parse_args()
 
     answerer = get_grounded_answerer()
@@ -62,6 +63,8 @@ def main() -> None:
         citations=result.get("citations", []),
         eval_result=eval_result,
         latency_ms=result.get("latency_ms"),
+        telemetry=result.get("telemetry"),
+        metadata_only=args.metadata_only,
     )
 
     print(f"question: {result['question']}")

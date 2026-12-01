@@ -8,6 +8,8 @@ import time
 from typing import Any, Dict, List, Optional
 
 from src.llm.base import BaseLLM
+from src.answering.evidence import verified_answers_enabled
+from src.answering.verified import verified_answer
 from src.llm.factory import ExtractiveProvider, provider_for
 from src.retrieval.confidence import compute_confidence, refusal_message
 from src.retrieval.pipeline import RetrievalPipeline, get_retrieval_pipeline
@@ -677,6 +679,9 @@ class GroundedAnswerer:
         filters: Optional[Dict[str, Any]] = None,
         provider_name: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if verified_answers_enabled():
+            reranking = getattr(self.retriever, "use_reranker", None)
+            return verified_answer(self, query, top_k=top_k, filters=filters, provider_name=provider_name, reranking=reranking)
         started = time.time()
         retrieval_results, citations, preparation_warnings, confidence = self._prepare_evidence(query, top_k, filters)
         warnings = preparation_warnings + self._grounding_warnings(query, retrieval_results, confidence)
